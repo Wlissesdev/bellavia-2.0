@@ -27,6 +27,7 @@ const VirtualFitting = () => {
   const [selectedSize, setSelectedSize] = useState<string>('M');
   const [userHeight, setUserHeight] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [externalAiConsent, setExternalAiConsent] = useState(false);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [currentProductIndex, setCurrentProductIndex] = useState(0);
 
@@ -55,8 +56,12 @@ const VirtualFitting = () => {
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error('Imagem muito grande. Máximo 10MB.');
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        toast.error('Use uma imagem JPEG, PNG ou WebP.');
+        return;
+      }
+      if (file.size > 6 * 1024 * 1024) {
+        toast.error('Imagem muito grande. Máximo 6 MB.');
         return;
       }
       const reader = new FileReader();
@@ -71,6 +76,10 @@ const VirtualFitting = () => {
   const handleTryOn = async () => {
     if (!userImage || !selectedProduct) {
       toast.error('Por favor, faça upload da sua foto e selecione uma roupa.');
+      return;
+    }
+    if (!externalAiConsent) {
+      toast.error('Confirme que sua foto será enviada ao serviço externo de IA para gerar a prévia.');
       return;
     }
 
@@ -183,7 +192,7 @@ const VirtualFitting = () => {
                       <label className="cursor-pointer block py-4">
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp"
                           onChange={handleImageUpload}
                           className="hidden"
                         />
@@ -350,11 +359,20 @@ const VirtualFitting = () => {
                     )}
                   </div>
 
+                  <label className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={externalAiConsent}
+                      onChange={(event) => setExternalAiConsent(event.target.checked)}
+                    />
+                    <span>Entendo que a foto enviada será processada por um serviço externo de IA para gerar esta prévia. Não envie fotos de outras pessoas sem autorização.</span>
+                  </label>
                   <Button
                     className="w-full gap-2 bg-primary hover:bg-primary/90"
                     size="lg"
                     onClick={handleTryOn}
-                    disabled={!userImage || !selectedProduct || isProcessing}
+                    disabled={!userImage || !selectedProduct || !externalAiConsent || isProcessing}
                   >
                     {isProcessing ? (
                       <>
