@@ -14,7 +14,7 @@ function allowedOrigin(origin: string | null): boolean {
 }
 
 async function requireAdmin(req: Request): Promise<boolean> {
-  const token = (req.headers.get('authorization') || '').match(/^Bearer\\s+(.+)$/i)?.[1];
+  const token = (req.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
   const url = Deno.env.get('SUPABASE_URL');
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
