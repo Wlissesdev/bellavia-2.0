@@ -4,7 +4,7 @@ project_id = "uojczkkbtlnxcnlalebo"
 verify_jwt = false
 
 [functions.ironpay-sync]
-verify_jwt = false
+verify_jwt = true
 
 [functions.ironpay-transaction]
 verify_jwt = false

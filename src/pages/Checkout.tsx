@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
-import { Copy, Check, ArrowLeft, CreditCard, QrCode, Barcode, Loader2 } from 'lucide-react';
+import { Copy, Check, ArrowLeft, QrCode, Barcode, Loader2 } from 'lucide-react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import Marquee from '@/components/Marquee';
@@ -9,7 +9,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useCart } from '@/lib/store';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -30,7 +29,7 @@ const checkoutSchema = z.object({
   zip_code: z.string().min(8, 'CEP inválido').max(10, 'CEP inválido'),
 });
 
-type PaymentMethod = 'pix' | 'credit_card' | 'billet';
+type PaymentMethod = 'pix' | 'billet';
 
 const Checkout = () => {
   const navigate = useNavigate();
@@ -55,24 +54,10 @@ const Checkout = () => {
     zip_code: '',
   });
 
-  const [cardData, setCardData] = useState({
-    number: '',
-    holder_name: '',
-    exp_month: '',
-    exp_year: '',
-    cvv: '',
-  });
-
-  const [installments, setInstallments] = useState(1);
-
   const total = getTotal();
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
-  };
-
-  const handleCardChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCardData({ ...cardData, [e.target.name]: e.target.value });
   };
 
   const handleSubmitForm = (e: React.FormEvent) => {
@@ -102,47 +87,27 @@ const Checkout = () => {
     setSubmitting(true);
     
     try {
-      // Build cart for IronPay
+      // Envie apenas IDs e opções. O servidor busca preços e dados oficiais
+      // no catálogo do banco, sem confiar nos valores guardados no navegador.
       const cartItems = items.map(item => ({
         id: item.id,
-        product_hash: item.ironpay_product_hash || undefined,
-        offer_hash: item.ironpay_offer_hash || undefined,
-        name: item.name,
-        price: item.price,
         quantity: item.quantity,
         size: item.size,
         color: item.color,
-        image_url: item.image_url,
       }));
 
-      const payload: any = {
+      const payload = {
         action: 'create_transaction',
         cart: cartItems,
         customer: formData,
         payment_method: paymentMethod,
-        offer_hash: items[0]?.ironpay_offer_hash || undefined,
       };
 
-      // Add card data for credit card
-      if (paymentMethod === 'credit_card') {
-        if (!cardData.number || !cardData.holder_name || !cardData.exp_month || !cardData.exp_year || !cardData.cvv) {
-          toast.error('Preencha todos os dados do cartão');
-          setSubmitting(false);
-          return;
-        }
-        payload.card = cardData;
-        payload.installments = installments;
-      }
-
-      console.log('Processing payment:', payload);
-
       const { data, error } = await supabase.functions.invoke('ironpay-transaction', {
-        body: payload
+        body: payload,
       });
 
       if (error) throw error;
-
-      console.log('Transaction response:', data);
 
       // IronPay returns transaction data directly or with success wrapper
       const transactionResult = data.success !== undefined ? data : { success: true, data };
@@ -152,16 +117,9 @@ const Checkout = () => {
       if (txData.hash || txData.payment_status || transactionResult.success) {
         setTransactionData({ data: txData, success: true });
         
-        if (paymentMethod === 'credit_card' && txData.payment_status === 'paid') {
-          // Credit card was approved immediately
-          clearCart();
-          toast.success('Pagamento aprovado com sucesso!');
-          navigate('/');
-        } else {
-          // PIX or Boleto - show payment info
-          setStep('result');
-          toast.success('Pedido criado! Complete o pagamento.');
-        }
+        setStep('result');
+        toast.success('Pedido criado! Complete o pagamento.');
+
       } else {
         throw new Error(data.error || txData.message || 'Erro ao processar pagamento');
       }
@@ -383,7 +341,7 @@ const Checkout = () => {
 
               <div className="space-y-6">
                 {/* Payment Method Selection */}
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('pix')}
@@ -392,21 +350,10 @@ const Checkout = () => {
                         ? 'border-primary bg-primary/10'
                         : 'border-border hover:border-primary/50'
                     }`}
+                    aria-pressed={paymentMethod === 'pix'}
                   >
                     <QrCode className="h-6 w-6 mx-auto mb-2 text-primary" />
                     <span className="text-sm font-medium">PIX</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('credit_card')}
-                    className={`p-4 rounded-xl border-2 transition-all ${
-                      paymentMethod === 'credit_card'
-                        ? 'border-primary bg-primary/10'
-                        : 'border-border hover:border-primary/50'
-                    }`}
-                  >
-                    <CreditCard className="h-6 w-6 mx-auto mb-2 text-primary" />
-                    <span className="text-sm font-medium">Cartão</span>
                   </button>
                   <button
                     type="button"
@@ -416,96 +363,15 @@ const Checkout = () => {
                         ? 'border-primary bg-primary/10'
                         : 'border-border hover:border-primary/50'
                     }`}
+                    aria-pressed={paymentMethod === 'billet'}
                   >
                     <Barcode className="h-6 w-6 mx-auto mb-2 text-primary" />
                     <span className="text-sm font-medium">Boleto</span>
                   </button>
                 </div>
-
-                {/* Credit Card Form */}
-                {paymentMethod === 'credit_card' && (
-                  <div className="bg-card rounded-xl p-6 bellavia-card space-y-4">
-                    <h3 className="font-semibold text-foreground">Dados do Cartão</h3>
-                    
-                    <div>
-                      <Label htmlFor="card_number">Número do Cartão</Label>
-                      <Input
-                        id="card_number"
-                        name="number"
-                        value={cardData.number}
-                        onChange={handleCardChange}
-                        placeholder="0000 0000 0000 0000"
-                        maxLength={19}
-                      />
-                    </div>
-
-                    <div>
-                      <Label htmlFor="holder_name">Nome no Cartão</Label>
-                      <Input
-                        id="holder_name"
-                        name="holder_name"
-                        value={cardData.holder_name}
-                        onChange={handleCardChange}
-                        placeholder="Como está no cartão"
-                        className="uppercase"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-4">
-                      <div>
-                        <Label htmlFor="exp_month">Mês</Label>
-                        <Input
-                          id="exp_month"
-                          name="exp_month"
-                          value={cardData.exp_month}
-                          onChange={handleCardChange}
-                          placeholder="12"
-                          maxLength={2}
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="exp_year">Ano</Label>
-                        <Input
-                          id="exp_year"
-                          name="exp_year"
-                          value={cardData.exp_year}
-                          onChange={handleCardChange}
-                          placeholder="2025"
-                          maxLength={4}
-                        />
-                      </div>
-                      <div>
-                        <Label htmlFor="cvv">CVV</Label>
-                        <Input
-                          id="cvv"
-                          name="cvv"
-                          value={cardData.cvv}
-                          onChange={handleCardChange}
-                          placeholder="123"
-                          maxLength={4}
-                          type="password"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <Label>Parcelas</Label>
-                      <Select value={String(installments)} onValueChange={(v) => setInstallments(parseInt(v))}>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
-                            <SelectItem key={n} value={String(n)}>
-                              {n}x de R$ {(total / n).toFixed(2).replace('.', ',')}
-                              {n === 1 ? ' à vista' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                )}
+                <p className="text-xs text-muted-foreground">
+                  Pagamentos disponíveis: PIX e boleto.
+                </p>
 
                 {/* Order Summary */}
                 <div className="bg-card rounded-xl p-6 bellavia-card">
@@ -536,7 +402,7 @@ const Checkout = () => {
                       Processando...
                     </>
                   ) : (
-                    `Pagar com ${paymentMethod === 'pix' ? 'PIX' : paymentMethod === 'credit_card' ? 'Cartão' : 'Boleto'}`
+                    `Pagar com ${paymentMethod === 'pix' ? 'PIX' : 'Boleto'}`
                   )}
                 </Button>
               </div>

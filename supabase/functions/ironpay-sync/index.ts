@@ -1,11 +1,37 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const IRONPAY_API_URL = 'https://api.ironpayapp.com.br/api/public/v1';
+
+function allowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const configured = Deno.env.get('ALLOWED_ORIGINS') || Deno.env.get('STORE_BASE_URL') || 'https://bellavia-2-0.vercel.app';
+  const allowed = configured.split(',').map((entry) => entry.trim()).filter(Boolean);
+  return allowed.some((entry) => {
+    try { return new URL(entry).origin === origin; } catch { return false; }
+  });
+}
+
+async function requireAdmin(req: Request): Promise<boolean> {
+  const token = (req.headers.get('authorization') || '').match(/^Bearer\\s+(.+)$/i)?.[1];
+  const url = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!token || !url || !anonKey || !serviceKey) return false;
+  const authClient = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await authClient.auth.getUser(token);
+  if (error || !data.user) return false;
+  const adminClient = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data: role, error: roleError } = await adminClient
+    .from('user_roles')
+    .select('role')
+    .eq('user_id', data.user.id)
+    .eq('role', 'admin')
+    .maybeSingle();
+  return !roleError && Boolean(role);
+}
+
 
 // Map Bellavia categories to IronPay category IDs
 const categoryMap: Record<string, number> = {
@@ -20,8 +46,20 @@ const categoryMap: Record<string, number> = {
 const normalize = (value: string) => (value || '').trim().toLowerCase();
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
+  const origin = req.headers.get('origin');
+  if (!allowedOrigin(origin)) return new Response('Origin not allowed', { status: 403 });
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': origin!,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Vary': 'Origin',
+  };
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
+  if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: corsHeaders });
+  if (!(await requireAdmin(req))) {
+    return new Response(JSON.stringify({ success: false, error: 'Administrator authentication required' }), {
+      status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {
@@ -30,13 +68,38 @@ serve(async (req) => {
       throw new Error('IRONPAY_API_TOKEN não configurado');
     }
 
-    const STORE_BASE_URL =
-      Deno.env.get('STORE_BASE_URL') ||
-      req.headers.get('origin') ||
-      'https://bellavia.com.br';
+    const STORE_BASE_URL = Deno.env.get('STORE_BASE_URL');
+    if (!STORE_BASE_URL || new URL(STORE_BASE_URL).protocol !== 'https:') {
+      throw new Error('STORE_BASE_URL must be configured as an HTTPS origin');
+    }
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!supabaseUrl || !serviceKey) throw new Error('Supabase server configuration missing');
+    const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-    const { action, product } = await req.json();
-    console.log('IronPay sync action:', action, 'product:', product?.name);
+    const body = await req.json();
+    const action = body?.action;
+    const productId = typeof body?.product?.id === 'string' ? body.product.id : '';
+    if (!['create_product', 'update_product', 'delete_product', 'list_products'].includes(action)) {
+      return new Response(JSON.stringify({ success: false, error: 'Action not allowed' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    if (action !== 'list_products' && !productId) {
+      return new Response(JSON.stringify({ success: false, error: 'Product id is required' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    let product: any = null;
+    if (productId) {
+      const { data, error } = await supabase.from('products').select('*').eq('id', productId).maybeSingle();
+      if (error) throw error;
+      if (!data) return new Response(JSON.stringify({ success: false, error: 'Product not found' }), {
+        status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+      product = data;
+    }
 
     const salePage = `${STORE_BASE_URL.replace(/\/$/, '')}/produto/${product?.id}`;
 
@@ -267,8 +330,12 @@ serve(async (req) => {
           // Attempt to delete (if IronPay supports it)
           // For now we just log it
           return new Response(
-            JSON.stringify({ success: true, message: 'Produto encontrado para exclusão', product: existingProduct }),
-            { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            JSON.stringify({
+              success: false,
+              error: 'A API de pagamento não confirmou a exclusão remota. O produto pode continuar cadastrado no provedor.',
+              product_reference: existingProduct.hash,
+            }),
+            { status: 501, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         }
       }
@@ -304,10 +371,9 @@ serve(async (req) => {
     );
 
   } catch (error) {
-    console.error('IronPay sync error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';
+    console.error('IronPay sync failed', { reason: error instanceof Error ? error.name : 'unknown' });
     return new Response(
-      JSON.stringify({ error: errorMessage, success: false }),
+      JSON.stringify({ error: 'Não foi possível sincronizar o produto.', success: false }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }
